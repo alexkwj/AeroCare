@@ -3,13 +3,13 @@
 const $ = (selector, root = document) => root.querySelector(selector);
 const state = {
   page: 'dashboard', language: 'ko', chart: 'heart', medicalMode: true,
-  transcript: '', transcriptLanguage: 'ko', audioBlob: null, audioName: '', audioUrl: '',
+  turnKey: null, turnText: '', turnPatient: null, guidance: null, guidanceText: '', guidancePatient: null, originalTranscript: '', transcript: '', transcriptLanguage: 'ko', audioBlob: null, audioName: '', audioUrl: '',
   recording: false, recorder: null, stream: null, chunks: [], startedAt: 0,
   timer: null, busy: false, message: '마이크로 녹음하거나 파일을 선택해 주세요.', messageType: '',
-  records: [], modal: null, menuOpen: false, patientQuery: ''
+  patients: [], patientId: null, loading: true, loadError: '', saving: false, records: [], modal: null, menuOpen: false, patientQuery: ''
 };
 const icons = {
-  plane: '<path d="M17 21v-8l-12-5V5l12 3V2a2 2 0 0 1 4 0v6l4 1.5V12l-4-.7V21z" transform="translate(-3 1) scale(.9)"/>',
+  plane: '<path d="M12 2c-.8 0-1.5.7-1.5 1.5V9L3 14v2l7.5-2.5V19L8 21v1l4-1 4 1v-1l-2.5-2v-5.5L21 16v-2l-7.5-5V3.5C13.5 2.7 12.8 2 12 2Z" fill="currentColor" stroke="none"/>',
   dashboard: '<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/>',
   users: '<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75"/>',
   user: '<path d="M20 21a8 8 0 0 0-16 0"/><circle cx="12" cy="8" r="4"/>',
@@ -74,6 +74,8 @@ function initChrome() {
   $('#side-nav').innerHTML = `<div class="nav-items">${navItems.map(([id,ico,label])=>`<button class="nav-link" data-page="${id}" title="${label}">${icon(ico)}<span>${label}</span></button>`).join('')}</div>`;
   $('#settings-link').innerHTML = `${icon('settings')}<span>설정</span>`;
   $('#flight-icon').innerHTML = icon('plane','i24');
+  const flightMeta=document.querySelector('.flight-meta');
+  if(flightMeta && !document.getElementById('aircraft-type'))flightMeta.insertAdjacentHTML('beforeend','<span id="aircraft-type" style="font-size:12px;color:#527095;background:#edf4ff;padding:5px 9px;border-radius:7px;white-space:nowrap">B747-8i</span>');
   $('#bell-icon').innerHTML = icon('bell','i24');
   $('#profile-icon').innerHTML = icon('user','i24');
   $('#down-icon').innerHTML = icon('chevronDown','i16');
@@ -135,15 +137,34 @@ function quickPanel() {
   </div><div class="mini-status">${icon('shield','i18')} 실제 항공기/의료시스템 연동 없음 <b>DEMO</b></div></section>`;
 }
 function dashboardPage() {
-  return `${heading('대시보드','기내 응급상황과 의료 지원 현황을 한눈에 확인할 수 있습니다. · 시연 화면')}
-  <div class="stats-grid">${statCard('users','오늘 모니터링 중인 승객','249명','전체 탑승 승객 312명 · 예시','patients')}
-  ${statCard('alert','활성 응급 알림','1건','주의 0건 · 경고 1건 · 예시','analysis',true)}
-  ${statCard('medkit','사용 가능한 의료 장비','4종','모든 주요 장비 정상 · 예시','equipment')}
-  ${statCard('wifi','통신 상태','연결 예시','지상 의료지원 · 미연동','comms')}</div>
-  <div class="primary-grid">${emergencyCard()}${timelineCard()}</div>
-  <div class="bottom-grid">${equipmentPreview()}${languagePreview()}${quickPanel()}</div>
-  <div class="card interview-strip"><div class="interview-intro"><div class="bubble-icon">${icon('mic','i30')}</div><div><h2 class="section-h">AI 음성 문진 · 실제 작동</h2><p>브라우저 마이크로 녹음하거나 음성 파일을 업로드해 Whisper로 변환합니다.<br>인터넷 없이도 로컬 모델로 처리할 수 있습니다.</p></div></div><div style="display:flex;align-items:center;justify-content:flex-end;gap:10px;flex-wrap:wrap"><span class="sample-label">WHISPER BASE</span><button class="soft-button" data-page="voice">음성인식 화면 열기 ${icon('arrowRight','i18')}</button></div></div>
-  <div class="disclaimer">※ 항공편·환자·장비·생체 신호 및 위험도는 모두 가상 데이터입니다. 임상적 판단이나 실제 응급 처치에 이용하지 마세요.</div>`;
+  const title=heading('대시보드','기내 승객 상태와 현재 응급상황을 확인합니다.');
+  if(state.loading) return `${title}<section class="card">현황을 불러오는 중...</section>`;
+  if(state.loadError) return `${title}<section class="card">${esc(state.loadError)} <button class="soft-button" data-action="reload-patients">다시 시도</button></section>`;
+  // Explicit demonstration assignments, not an automated medical assessment.
+  const monitoringIds=['P001','P002','P003','P004'];
+  const monitoring=state.patients.filter(p=>monitoringIds.includes(p.id)).length;
+  const emergency=state.patients.find(p=>p.id==='P001');
+  const events=emergency?[
+    ['14:28','승무원 확인','담당 승무원이 환자 상태를 확인하는 시나리오'],
+    ['14:23','모니터링 대상 지정',`${emergency.seat} ${emergency.name} · 경과 확인 시나리오`],
+    ['14:20','증상 신고',`${emergency.seat} ${emergency.name} · ${emergency.scenario}`]
+  ]:[];
+  return `${title}<div class="dashboard-overview">
+    <div class="dashboard-metrics">
+      <section class="card dashboard-metric"><span class="stat-symbol">${icon('users','i30')}</span><div><p>총 탑승 승객 수</p><strong>250<small>명</small></strong><span>현재 항공편 탑승 인원</span></div></section>
+      <section class="card dashboard-metric"><span class="stat-symbol dashboard-monitor-symbol">${icon('activity','i30')}</span><div><p>모니터링 필요 승객 수</p><strong>${monitoring}<small>명</small></strong><span>시연 시나리오 지정 대상</span></div></section>
+    </div>
+    <div class="dashboard-panels">
+      <section class="card dashboard-emergency">${cardHead('alert','현재 응급상황',`<span class="dashboard-count">${emergency?1:0}건 · 시연</span>`)}
+      ${emergency?`<div class="dashboard-case"><span class="dashboard-case-label">진행 중 · 가상 상황</span><h2>${esc(emergency.seat)} <span>${esc(emergency.name)}</span></h2><p class="dashboard-demographics">${esc(emergency.sex)} · ${emergency.age}세</p><div class="dashboard-symptom"><span>호소 증상</span><p>${esc(emergency.scenario)}</p></div></div>
+      <button class="wide-button" data-patient="${esc(emergency.id)}">환자 상세 보기 ${icon('arrowRight','i18')}</button>`:'<div class="empty-state">등록된 응급 시연 상황이 없습니다.</div>'}
+      </section>
+      <section class="card dashboard-timeline">${cardHead('clock','타임라인','<span class="subtle">시연 시나리오</span>')}
+      <div class="timeline">${events.map(([time,title,detail],i)=>`<div class="timeline-row"><span class="timeline-time">${time}</span><span class="timeline-rail"><i class="timeline-dot ${i===0?'red':''}"></i></span><div class="timeline-details"><b>${esc(title)}</b><p>${esc(detail)}</p></div></div>`).join('')||'<p class="subtle">표시할 시연 이벤트가 없습니다.</p>'}</div>
+      </section>
+    </div>
+    <p class="disclaimer">모니터링 지정·응급상황·타임라인은 가상 시나리오이며 자동 판정이나 실시간 이벤트가 아닙니다.</p>
+  </div>`;
 }
 function patientSummary() {
   return `<div class="card patient-summary"><div class="avatar">${icon('user','i30')}</div><div class="patient-summary-main"><h2>45D&nbsp; 박민수 <span>남 / 71세</span> <span class="risk-pill" style="font-size:11px">시연 사례</span></h2><p>국적 대한민국 &nbsp; | &nbsp; 언어 한국어, 영어(기초) &nbsp; | &nbsp; 탑승 구간 ICN → LAX</p></div><div class="context-card"><span class="symbol">${icon('heart','i24')}</span><div><b>기저 질환 · 가상 정보</b><p>고혈압, 고지혈증, 2형 당뇨병<br>복용약 정보는 참고용 가상 예시</p></div></div><div class="context-card"><span class="symbol">${icon('medkit','i24')}</span><div><b>알레르기 · 가상 정보</b><p>페니실린(두드러기)<br>실제 환자 정보가 아닙니다</p></div></div></div>`;
@@ -200,35 +221,37 @@ function checklistCard() {
   <div class="checklist">${checklistLabels.map((item,i)=>`<label class="check-row"><input type="checkbox" ${i<2?'checked':''}><span>${item}</span></label>`).join('')}</div><p class="disclaimer">※ 기관의 공식 응급 절차 및 의료진 지시를 우선하세요.</p></section>`;
 }
 function analysisPage() {
-  return `${heading('환자 분석','선택된 승객의 상태를 종합적으로 확인하고, 음성 문진 내용을 기록합니다.',`<div class="card" style="padding:13px 15px;display:flex;align-items:center;gap:11px">${icon('pulse','i24')}<div><b style="font-size:12px">의료진 모드</b><p class="subtle" style="margin:1px 0 0">추가 정보 표시 (시연)</p></div><button data-toggle-medical aria-label="의료진 모드 전환" aria-pressed="${state.medicalMode}" class="switch ${state.medicalMode?'on':''}"></button></div>`)}
-  ${patientSummary()}<div class="patient-grid">${symptomCard()}${vitalCard()}${riskCard()}</div>
-  <div class="detail-grid">${trendsCard()}${chatSummary()}${checklistCard()}</div>
-  <section class="card long-voice">${cardHead('mic','AI 음성 문진 — 실제 작동','<span class="sample-label">WHISPER LOCAL</span>')}${voicePanel()}</section>
-  <div class="disclaimer">※ 환자와 측정치 모두 가상이며 실제 의료지원이나 의료 위험도 평가를 제공하지 않습니다.</div>`;
+ const p = selectedPatient();
+ if (!p) return patientsPage();
+ return `${heading('환자 분석','환자별 정보와 저장된 문진을 확인합니다.')}${patientPicker()}
+ <section class="card simple-panel"><h2>${esc(p.seat)} · ${esc(p.name)} (${p.age}세 / ${esc(p.sex)})</h2>
+ <p>언어: ${esc(p.language)}</p><p>기저질환: ${esc(p.history)}</p><p>알레르기: ${esc(p.allergies)}</p><p>복용약: ${esc(p.medications)}</p><p>가상 상황: ${esc(p.scenario)}</p>
+ <p class="subtle">활력징후 미측정 · 자동 위험도 평가 미구현</p></section>
+ <section class="card long-voice">${cardHead('mic','음성·텍스트 문진')}${voicePanel()}</section>${recordList()}`;
 }
 function voicePanel() {
   const currentlySelected=state.audioName ? `선택된 파일: ${esc(state.audioName)}` : '파일을 선택하거나 마이크로 음성을 녹음하세요.';
   return `<div class="voice-grid">
     <div class="voice-controls">
-      <div class="voice-detect"><div class="voice-wave ${state.recording?'live':''}"><span></span><span></span><span></span></div><div><b>Whisper 음성 인식</b><p>현재 PC에서 음성을 텍스트로 변환 · 서버에 영구 저장하지 않음</p></div></div>
-      <label class="form-label" for="language-select">음성 언어</label><select class="select-field" id="language-select"><option value="auto" ${state.language==='auto'?'selected':''}>자동 감지</option>${languages.map(([key,flag,name])=>`<option value="${key}" ${state.language===key?'selected':''}>${flag} ${name}</option>`).join('')}</select>
+      <div class="voice-detect"><div class="voice-wave ${state.recording?'live':''}"><span></span><span></span><span></span></div><div><b>Whisper 음성 인식</b><p>음성은 임시 처리 · 확인한 문진은 저장 버튼으로 DB에 저장</p></div></div>
+      <label class="form-label" for="language-select">음성 언어</label><select class="select-field" id="language-select" ${state.busy||state.recording?'disabled':''}><option value="auto" ${state.language==='auto'?'selected':''}>자동 감지</option>${languages.map(([key,flag,name])=>`<option value="${key}" ${state.language===key?'selected':''}>${flag} ${name}</option>`).join('')}</select>
       <label class="form-label">마이크로 녹음</label><div class="record-actions"><button id="start-record" class="record-start" ${state.recording||state.busy?'disabled':''}>${icon('mic','i18')} 녹음 시작</button><button id="stop-record" class="record-stop" ${!state.recording?'disabled':''}>${icon('stop','i18')} 녹음 종료 <span id="record-time">${state.recording ? formatDuration(Math.floor((Date.now()-state.startedAt)/1000)):''}</span></button></div>
-      <div class="upload-zone"><div><b style="font-size:12px">기존 음성 파일 업로드</b><p>WAV / MP3 / M4A / WEBM 등 · 최대 30MB</p></div><button id="select-file">${icon('upload','i16')} 파일 선택</button><input type="file" id="audio-file" class="screen-reader-only" accept="audio/*,.webm,.m4a,.wav,.mp3,.mp4,.ogg,.flac,.aac"/></div>
+      <div class="upload-zone"><div><b style="font-size:12px">기존 음성 파일 업로드</b><p>WAV / MP3 / M4A / WEBM 등 · 최대 30MB</p></div><button id="select-file" ${state.busy||state.recording?'disabled':''}>${icon('upload','i16')} 파일 선택</button><input type="file" id="audio-file" class="screen-reader-only" accept="audio/*,.webm,.m4a,.wav,.mp3,.mp4,.ogg,.flac,.aac"/></div>
       <p class="muted-note" id="selected-audio">${currentlySelected}</p>
       ${state.audioUrl?`<audio class="media-preview" src="${esc(state.audioUrl)}" controls></audio>`:''}
-      <button class="wide-button" id="transcribe-btn" ${!state.audioBlob||state.busy||state.recording?'disabled':''}>${icon('spark','i18')} ${state.busy?'Whisper 처리 중...':'음성을 텍스트로 변환'}</button>
+      <button class="wide-button" id="transcribe-btn" ${!state.audioBlob||state.busy||state.recording?'disabled':''}>${icon('spark','i18')} ${state.busy?'처리 중...':'음성 변환 + AI 보정 다시 실행'}</button>
       <div class="voice-status ${state.messageType}" id="voice-status">${state.busy?'<span class="pulse"></span>':''}${esc(state.message)}</div>
       <div class="disclaimer">처음에는 Whisper 모델 다운로드가 필요할 수 있으며, 변환에는 시간이 걸릴 수 있습니다. 마이크 녹음은 로컬 주소에서만 동작합니다.</div>
     </div>
-    <div class="transcript-card"><h3>변환된 문진 텍스트</h3><p>녹음 또는 업로드한 음성의 원문을 확인할 수 있어요.</p>
-      <div class="transcript-text ${!state.transcript?'transcript-placeholder':''}" id="transcript-output">${state.transcript?esc(state.transcript):'아직 변환된 텍스트가 없습니다.\n왼쪽에서 음성을 입력하고 변환을 눌러주세요.'}</div>
-      <div class="transcript-actions"><button data-action="copy" ${!state.transcript?'disabled':''}>${icon('copy','i16')} 복사</button><button data-action="download" ${!state.transcript?'disabled':''}>${icon('download','i16')} TXT 저장</button><button data-action="save-record" ${!state.transcript?'disabled':''}>${icon('plus','i16')} 문진 기록에 추가</button><button data-action="clear">${icon('reset','i16')} 초기화</button></div>
+    <div class="transcript-card"><h3>변환된 문진 텍스트</h3><p>직접 입력하거나 전사 결과를 확인·수정한 뒤 저장하세요.</p>
+      <textarea class="transcript-text" id="transcript-output" maxlength="20000" aria-label="문진 내용" placeholder="직접 입력하거나 음성 전사 결과를 수정하세요." style="width:100%;min-height:180px" ${state.busy||state.saving?'disabled':''}>${esc(state.transcript)}</textarea>
+      ${guidancePanel()}<details style="margin:12px 0" ${state.originalTranscript?'':'hidden'}><summary>보정 전 원문 보기</summary><p style="white-space:pre-wrap">${esc(state.originalTranscript)}</p></details><div class="transcript-actions"><button data-action="guidance" ${!state.transcript.trim()||state.busy||state.saving||state.recording?'disabled':''}>문진 분석 · 대응 안내</button><button data-action="correct" ${!state.transcript.trim()||state.busy||state.saving||state.recording?'disabled':''}>로컬 AI 문맥 보정</button><button data-action="copy" ${!state.transcript.trim()||state.saving||state.busy?'disabled':''}>${icon('copy','i16')} 복사</button><button data-action="download" ${!state.transcript.trim()||state.saving||state.busy?'disabled':''}>${icon('download','i16')} TXT 저장</button><button data-action="save-record" ${!state.transcript.trim()||state.saving||state.busy?'disabled':''}>${icon('plus','i16')} 문진 기록에 추가</button><button data-action="clear">${icon('reset','i16')} 초기화</button></div>
       <div class="disclaimer" style="margin-top:15px">AI 음성인식 결과에는 누락·오인식이 있을 수 있습니다. 의료기록으로 사용하기 전에 사람이 원음을 확인해야 합니다.</div>
     </div>
   </div>`;
 }
 function voicePage() {
-  return `${heading('AI 음성 문진','마이크로 말하거나 기존 음성 파일을 업로드해 Whisper로 텍스트를 추출합니다.')}
+  return `${patientPicker()}${heading('AI 음성 문진','마이크로 말하거나 기존 음성 파일을 업로드해 Whisper로 텍스트를 추출합니다.')}
   <div class="page-callout">${icon('shield','i24')}<div>이 기능은 실제 작동합니다. 전사는 로컬 PC의 Whisper 모델에서 수행하며, 서버는 요청에 사용된 임시 음성 파일을 처리 후 삭제합니다. 실제 환자 정보가 아닌 테스트 음성 사용을 권장합니다.</div></div>
   <section class="card">${cardHead('mic','다국어 음성 인식','<span class="sample-label">REAL FEATURE</span>')}${voicePanel()}</section>
   <div class="secondary-grid" style="margin-top:13px"><section class="card">${cardHead('shield','로컬 전사')}<p class="subtle">오디오 처리에 외부 API 키가 필요하지 않습니다. 최초 모델 설치 시 인터넷 연결은 필요할 수 있어요.</p></section>
@@ -236,35 +259,64 @@ function voicePage() {
   <section class="card">${cardHead('fileAudio','문진 원문 보존')}<p class="subtle">인식 결과를 복사하거나 TXT로 내려받을 수 있습니다. 저장 버튼을 누르면 현재 화면의 시연 기록에 추가돼요.</p></section></div>`;
 }
 function patientsPage() {
-  const people = [['45D','박민수','남 / 71세','주의 필요 · 가상 사례','analysis'],['12A','김하나','여 / 34세','정상 · 가상 승객','analysis'],['21F','이도현','남 / 42세','정상 · 가상 승객','analysis'],['33C','정서윤','여 / 28세','정상 · 가상 승객','analysis']];
-  const filtered=people.filter(p=>p.slice(0,4).join(' ').toLowerCase().includes(state.patientQuery.toLowerCase()));
-  return `${heading('승객 관리','환자 목록과 시연용 승객 정보를 확인합니다.',`<span class="sample-label">가상 승객 정보</span>`)}
-    <section class="card simple-panel">${cardHead('users','승객 목록','<span class="subtle">시연용 4명</span>')}
-      <div class="filter-row"><label class="search-box">${icon('search','i18')}<input id="patient-search" value="${esc(state.patientQuery)}" placeholder="좌석번호 / 이름 검색" aria-label="승객 검색"/></label><span class="demo-tag">실제 항공사 DB 미연동</span></div>
-      <div class="big-list" id="patients-list">${filtered.length?filtered.map(([seat,name,extra,status,page],idx)=>`<button class="list-entry" data-page="${page}" style="text-align:left;width:100%;cursor:pointer"><span class="avatar" style="height:46px;width:46px">${icon('user')}</span><div class="entry-main"><h3>${seat} &nbsp; ${name} <span style="font-weight:500;color:#8493ae;margin-left:7px">${extra}</span></h3><p>${idx===0?'증상 보고 · 가상의 환자 분석 상세 보기':'가상 승객 프로필'}</p></div><span class="${idx===0?'symptom-rank':'ok-pill'}">${status}</span>${icon('chevronRight','i16')}</button>`).join(''):`<div class="empty-state">검색 결과가 없습니다.</div>`}</div>
-    </section>`;
+ if(state.loading) return '<section class="card">환자 정보를 불러오는 중...</section>';
+ if(state.loadError) return `<section class="card">${esc(state.loadError)} <button data-action="reload-patients">다시 시도</button></section>`;
+ return `${heading('승객 관리','모든 환자 정보는 기능 검증용 가상 데이터입니다.')}
+ <section class="card simple-panel"><label>이름·좌석 검색 <input id="patient-search" value="${esc(state.patientQuery)}" class="select-field" /></label>
+ <div class="big-list" id="patients-list">${patientRows()}</div></section>`;
 }
+function patientRows() {
+ const rows=state.patients.filter(p=>(p.name+' '+p.seat).includes(state.patientQuery.trim()));
+ return rows.map(p=>`<button class="list-entry" data-patient="${esc(p.id)}" style="width:100%;text-align:left"><span class="entry-main"><h3>${esc(p.seat)} · ${esc(p.name)} · ${p.age}세</h3><p>${esc(p.scenario)}</p></span>${icon('chevronRight')}</button>`).join('') || '<p>검색 결과가 없습니다.</p>';
+}
+function selectedPatient(){return state.patients.find(p=>p.id===state.patientId);}
+function patientPicker(){return `<label class="form-label">문진 대상 환자 <select id="patient-picker" class="select-field" ${state.busy||state.recording||state.saving?'disabled':''}>${state.patients.map(p=>`<option value="${esc(p.id)}" ${p.id===state.patientId?'selected':''}>${esc(p.seat)} · ${esc(p.name)}</option>`).join('')}</select></label>`;}
+function recordList(){return `<section class="card simple-panel">${cardHead('file','저장된 문진',`<span>${state.records.length}건</span>`)}${state.records.map(r=>`<article class="note-box" style="margin:12px 0"><small>${esc(new Date(r.created_at).toLocaleString('ko-KR'))} · ${esc(r.language)}</small><p style="white-space:pre-wrap">${esc(r.text)}</p>${r.original_text?`<details><summary>보정 전 원문</summary><p>${esc(r.original_text)}</p></details>`:''}${savedGuidance(r)}</article>`).join('')||'<p>아직 저장한 문진이 없습니다.</p>'}</section>`;}
+async function api(url, options){const r=await fetch(url,options);let data;try{data=await r.json();}catch{throw new Error('서버 응답을 확인해 주세요.');}if(!r.ok)throw new Error(typeof data.detail==='string'?data.detail:'입력 내용 또는 서버 상태를 확인해 주세요.');return data;}
+async function loadPatients(){
+ state.loading=true;state.loadError='';render();
+ try{state.patients=await api('/api/patients');state.patientId=state.patients[0]?.id;state.records=state.patientId?await api(`/api/patients/${state.patientId}/records`):[];}
+ catch(e){state.loadError=e.message;}
+ finally{state.loading=false;render();}
+}
+async function selectPatient(id){
+ if(state.recording||state.busy||state.saving){toast('진행 중인 작업을 마친 후 환자를 변경하세요.');return;}
+ if(id!==state.patientId && (state.transcript||state.audioBlob) && !confirm('저장하지 않은 문진과 녹음을 비우고 환자를 변경할까요?')){render();return;}
+ state.busy=true;
+ try{const records=await api(`/api/patients/${id}/records`);if(id!==state.patientId){state.busy=false;clearVoice();state.busy=true;}state.patientId=id;state.records=records;state.page='analysis';history.replaceState(null,'','#analysis');}
+ catch(e){toast(e.message);}
+ finally{state.busy=false;render();}
+}
+const guideDetails = {
+ '기내 환자 초기 대응': {desc:'현장 안전 · 의식과 호흡 · 지원 요청', steps:['주변 위험을 확인하고 가능한 경우 환자에게 도움을 제공해도 되는지 확인합니다.','반응과 정상 호흡 여부를 신속히 확인합니다. 반응이 없거나 정상적으로 숨 쉬지 않으면 즉시 도움과 AED를 요청합니다.','책임 승무원에게 좌석과 상태를 알리고 기내 의료인 지원 및 지상 지원을 요청합니다.','환자 곁에서 상태 변화를 관찰하고 확인 시각을 기록합니다.'], source:'https://www.redcross.org/take-a-class/resources/learn-first-aid/unresponsive-and-breathing-person'},
+ '흉통·호흡곤란': {desc:'위험 징후 확인과 신속한 지원 요청', steps:['가슴 압박감, 숨참, 식은땀, 팔·턱·등으로 퍼지는 통증 여부와 시작 시각을 확인합니다.','즉시 책임 승무원과 의료지원 담당자에게 알립니다. 증상이 가벼워 보여도 원인을 임의로 판단하지 않습니다.','의식이 있는 환자는 편하게 호흡할 수 있는 자세로 쉬도록 하고 상태를 계속 살핍니다.','약물이나 산소의 사용은 항공사 절차와 훈련 범위, 의료진 지시에 따릅니다.'], source:'https://www.redcross.org/take-a-class/resources/learn-first-aid/heart-attack'},
+ '의식 저하·반응 없음': {desc:'호흡 확인 · 응급지원 · AED 준비', steps:['이름을 부르고 어깨를 가볍게 두드리며 반응과 호흡을 10초 이내로 확인합니다.','반응이 없고 정상 호흡이 없거나 헐떡이기만 하면 도움을 요청하고 즉시 심폐소생술과 AED 사용을 시작합니다. 훈련받은 절차와 AED 음성 안내를 따릅니다.','정상 호흡이 있으면 회복 자세를 고려합니다. 머리·목·등 손상이 의심되면 안전이나 소생술을 위해 필요한 경우 외에는 함부로 움직이지 않습니다.','의료진에게 인계할 때까지 호흡과 반응을 계속 관찰합니다.'], source:'https://www.redcross.org/take-a-class/resources/learn-first-aid/unresponsive-and-breathing-person'},
+ '상황 기록 및 인계': {desc:'발생 시각 · 관찰 결과 · 시행 조치', steps:['좌석, 증상 시작 시각, 환자가 직접 말한 증상을 기록합니다.','의식과 호흡 상태, 측정한 활력징후와 측정 시각을 구분해 적습니다.','확인된 병력·복용약·알레르기와 시행한 조치, 시행자, 환자 반응을 기록합니다.','인계 시 현재 상태와 시간순 변화를 전달하고, 확인하지 못한 정보는 미확인으로 표시합니다.'], source:null},
+ '기내 의료지원 요청': {desc:'책임 승무원 보고와 의료인 연결', steps:['책임 승무원에게 좌석, 주 증상, 의식·호흡 상태를 전달합니다.','항공사 절차에 따라 기내 의료인 지원을 요청합니다.','지상 지원에 연결되면 환자 상태, 발생 시각, 관찰 결과와 시행 조치를 전달합니다.','연결되지 않으면 책임 승무원에게 알리고 훈련받은 응급 대응을 계속합니다.'], source:null},
+ '장비 확인': {desc:'위치 · 외관 · 구성품 확인', steps:['장비 보관 위치를 확인하고 통로를 확보합니다.','외관 손상, 봉인, 소모품 유효기간과 구성품을 확인합니다.','전원이 필요한 기기는 상태 표시와 배터리를 확인합니다.','이상이 있는 장비는 담당자에게 보고하고 사용 후 소모품 보충과 기록을 진행합니다.'], source:null}
+};
 function guidePage() {
-  const guides=[['기내 환자 초기 대응','환자의 안전을 확보하고 객실 안전 절차에 따라 책임 승무원에게 상황을 공유합니다.'],['상황 기록 및 인계','증상 발생 시각, 환자가 말한 내용, 관찰 및 수행 조치의 사실관계를 기록합니다.'],['기내 의료지원 요청','항공사 절차에 따라 기내 의료인력 및 지상 의료지원 요청 여부를 확인합니다.'],['장비 확인','담당 승무원이 승인된 절차에 따라 기내 의료용품의 위치와 상태를 점검합니다.']];
-  return `${heading('의료 가이드','기내 의료지원 시 참고할 일반적인 운영 절차를 보여주는 시연 화면.')}
-  <div class="page-callout">${icon('info','i24')}<div>이 페이지는 진단·처치 가이드가 아닌 제품 시안입니다. 실제 긴급 상황에서는 항공사 공식 지침, 훈련받은 절차 및 의료 전문가의 지시를 우선해야 합니다.</div></div>
-  <section class="card simple-panel">${cardHead('book','일반적인 대응 항목','<span class="sample-label">DEMO GUIDE</span>')}<div class="big-list">${guides.map(([title,desc],i)=>`<button class="list-entry" data-dialog="${title}" style="width:100%;text-align:left"><span class="stat-symbol" style="height:42px;width:42px">${icon(i%2?'clipboard':'medkit')}</span><div class="entry-main"><h3>${title}</h3><p>${desc}</p></div>${icon('chevronRight','i18')}</button>`).join('')}</div></section>`;
+ return `${heading('의료 가이드','상황별 초기 대응과 기록·인계 절차를 확인합니다.')}
+ <div class="page-callout">${icon('info','i24')}<div>일반 응급처치 참고 자료입니다. 항공사 공식 절차와 본인의 훈련 범위, 의료진 지시를 우선하세요.</div></div>
+ <section class="card simple-panel">${cardHead('book','상황별 대응 가이드')}<div class="big-list">${Object.entries(guideDetails).map(([title,g])=>`<button class="list-entry" data-dialog="${title}" style="width:100%;text-align:left"><span class="stat-symbol">${icon('book')}</span><div class="entry-main"><h3>${title}</h3><p>${g.desc}</p></div>${icon('chevronRight','i18')}</button>`).join('')}</div></section>`;
 }
+const equipmentDetails = [
+ {count:'1대', items:'본체, 성인용 전극 패드, 예비 패드, 가위, 장갑', checks:['상태 표시등과 배터리 확인','전극 패드 포장과 유효기간 확인','접근 통로와 보관함 잠금 상태 확인'], note:'전원을 켠 뒤 장비 음성 안내와 훈련받은 절차에 따릅니다.'},
+ {count:'2세트', items:'휴대용 산소통, 압력계, 조절기, 마스크, 연결 튜브', checks:['압력계와 잔량 확인','튜브 꺾임·연결부 손상 확인','보관 고정 상태 확인'], note:'화기·기름을 가까이하지 않습니다. 사용량과 유량은 승인된 절차 및 의료진 지시에 따릅니다.'},
+ {count:'1세트', items:'장갑, 거즈, 붕대, 드레싱, 가위 및 봉인된 의료용품', checks:['보관함 봉인과 구성품 목록 확인','소모품 유효기간 확인','개봉·사용한 품목 기록'], note:'약품과 전문 의료용품은 자격과 항공사 절차에 따라 사용합니다.'},
+ {count:'각 1대', items:'전자혈압계, 성인용 커프, 산소포화도 측정기, 예비 배터리', checks:['전원·배터리와 커프 연결 확인','센서와 접촉 부위 청결 확인','측정 시각과 수치를 함께 기록'], note:'측정값만으로 상태를 판단하지 말고 증상 및 관찰 결과와 함께 확인합니다.'}
+];
 function equipmentPage() {
-  return `${heading('기내 장비','항공기 의료 장비의 시연용 위치 및 준비 상태입니다.')}
-    <div class="secondary-grid">${equipments.map(([name,desc,emoji,location])=>`<section class="card"><div style="display:flex;gap:13px;align-items:center"><span class="equipment-thumb">${emoji}</span><div><b style="font-size:14px">${name}</b><p class="subtle">${desc}</p><span class="ok-pill">● 사용 가능 · 예시</span></div></div><div class="mini-status">${icon('medkit','i18')} 시연 위치: ${location}</div><button class="soft-button" style="margin-top:13px;width:100%" data-dialog="${name}">장비 상세 보기 ${icon('chevronRight','i16')}</button></section>`).join('')}</div>`;
+ return `${heading('기내 장비','의료 장비의 보관 위치와 구성품을 확인합니다.')}
+ <p class="subtle">위치·수량은 프로젝트에 설정된 비치 정보입니다. 실시간 장비 점검과 연동되지 않습니다.</p>
+ <div class="secondary-grid">${equipments.map(([name,desc,emoji,location],i)=>`<section class="card"><div style="display:flex;gap:13px;align-items:center"><span class="equipment-thumb">${emoji}</span><div><b>${name}</b><p class="subtle">${desc}</p><span class="ok-pill">비치 ${equipmentDetails[i].count}</span></div></div><div class="mini-status">${icon('medkit','i18')} ${location}</div><button class="soft-button" style="margin-top:13px;width:100%" data-dialog="${name}">장비 상세 보기 ${icon('chevronRight','i16')}</button></section>`).join('')}</div>`;
 }
+const commsDetails = {'위성 통신':'현재 통신이 불가합니다.','지상 의료지원':'연락 가능한 병원이 없습니다.','화상 자문':'지상과의 연결 대기중입니다.'};
 function commsPage() {
-  return `${heading('통신','항공기 및 지상 의료지원 통신 상태를 표시하는 시연 페이지.')}
-  <div class="page-callout">${icon('info','i24')}<div>아직 실제 항공기 통신 장치, 지상 의료진, 화상회의 서비스와 연결되지 않았습니다. 아래 상태는 전부 가상입니다.</div></div>
-  <div class="secondary-grid">${[['wifi','위성 통신','정상 연결 · 예시'],['phone','지상 의료지원','연결 가능 · 예시'],['video','화상 자문','대기 중 · 예시']].map(([ico,title,status])=>`<section class="card">${cardHead(ico,title,'<span class="sample-label">시연</span>')}<div class="note-box"><strong>${status}</strong><br>실제 통신 서비스와는 연결되지 않았습니다.</div><button class="soft-button" data-dialog="${title}" style="margin-top:13px;width:100%">상태 확인</button></section>`).join('')}</div>`;
+ return `${heading('통신','위성 통신과 지상 의료지원 연결 상태를 확인합니다.')}
+ <div class="secondary-grid">${[['wifi','위성 통신','통신 불가'],['phone','지상 의료지원','연락 가능한 병원 없음'],['video','화상 자문','연결 대기 중']].map(([ico,title,status])=>`<section class="card">${cardHead(ico,title)}<div class="note-box"><strong>${status}</strong></div><button class="soft-button" data-dialog="${title}" style="margin-top:13px;width:100%">상태 확인</button></section>`).join('')}</div>`;
 }
-function recordsPage() {
-  return `${heading('기록','현재 브라우저 화면에만 저장된 음성 문진 기록을 볼 수 있습니다.',`<button class="soft-button" data-action="clear-records">${icon('reset','i16')} 기록 초기화</button>`)}
-    <div class="page-callout">${icon('shield','i24')}<div>문진 기록은 서버나 데이터베이스에 저장하지 않습니다. 새로고침하면 사라지는 임시 시연 기록입니다. 실제 환자의 개인정보를 입력하지 마세요.</div></div>
-    <section class="card simple-panel">${cardHead('file','문진 기록',`<span class="sample-label">${state.records.length}개</span>`)}
-    ${state.records.length?`<div class="big-list">${state.records.map((r,i)=>`<div class="list-entry"><span class="stat-symbol">${icon('fileAudio')}</span><div class="entry-main"><h3>문진 기록 ${state.records.length-i} <span class="subtle">${esc(r.time)} · ${esc(r.language)}</span></h3><p style="white-space:pre-wrap;word-break:break-word;font-size:12px;color:#405b83">${esc(r.text)}</p></div></div>`).join('')}</div>`:`<div class="empty-state">${icon('fileAudio','i30')}<b>아직 저장한 문진 기록이 없습니다.</b><p>AI 음성 문진에서 인식한 텍스트를 기록에 추가해 보세요.</p><button class="soft-button" data-page="voice">음성 문진 시작하기</button></div>`}</section>`;
-}
+function recordsPage(){return `${heading('기록','선택한 환자의 문진을 조회합니다. 새로고침 후에도 유지됩니다.')}${patientPicker()}${recordList()}`;}
 function settingsPage() {
   return `${heading('설정','AeroCare 웹 프로토타입 실행 환경을 확인합니다.')}
     <div class="two-col"><section class="card">${cardHead('settings','프로토타입 설정')}
@@ -300,9 +352,20 @@ function toast(message) {
   toastTimer=setTimeout(()=>target.classList.remove('show'),3800);
 }
 function showModal(title){
-  const safe=esc(title);
-  $('#modal-root').innerHTML=`<div class="modal-backdrop" data-close-dialog><div class="modal-box" role="dialog" aria-modal="true" aria-label="${safe}"><h2>${safe}</h2><p>이 화면은 사용자 인터페이스 시연용입니다. 실제 항공사 운영 시스템이나 의료기관에 연결되지 않았습니다.</p><button class="wide-button modal-close" data-close-dialog>확인 ${icon('check','i16')}</button></div></div>`;
+ const safe=esc(title);
+ let body='요청한 항목의 추가 정보가 없습니다.';
+ if(commsDetails[title])body=`<p>${esc(commsDetails[title])}</p>`;
+ else if(guideDetails[title]){
+  const g=guideDetails[title];
+  body=`<p class="subtle">${g.desc}</p><ol style="padding-left:22px;line-height:1.9">${g.steps.map(x=>`<li style="margin-bottom:10px">${esc(x)}</li>`).join('')}</ol>${g.source?`<p><a href="${g.source}" target="_blank" rel="noopener noreferrer">공식 참고 자료 · American Red Cross ↗</a></p>`:'<p class="subtle">기내 상황 보고와 인계를 위한 운영 체크리스트</p>'}`;
+ }else{
+  const index=equipments.findIndex(e=>e[0]===title);
+  if(index>=0){const d=equipmentDetails[index];body=`<div class="note-box"><b>보관 위치</b><p>${esc(equipments[index][3])}</p><b>비치 수량</b><p>${d.count}</p><b>구성품</b><p>${d.items}</p></div><h3>사용 전 확인</h3><ul style="line-height:1.9">${d.checks.map(x=>`<li>${x}</li>`).join('')}</ul><p>${d.note}</p>`;}
+ }
+ $('#modal-root').innerHTML=`<div class="modal-backdrop" data-close-dialog><div class="modal-box" style="max-height:85vh;overflow-y:auto" role="dialog" aria-modal="true" aria-label="${safe}"><h2>${safe}</h2>${body}<button class="wide-button modal-close" data-close-dialog>확인 ${icon('check','i16')}</button></div></div>`;
+ $('#modal-root .modal-close')?.focus();
 }
+document.addEventListener('keydown',e=>{if(e.key==='Escape')$('#modal-root').innerHTML='';});
 function formatDuration(sec){return `${String(Math.floor(sec/60)).padStart(2,'0')}:${String(sec%60).padStart(2,'0')}`;}
 function updateTimer(){const target=$('#record-time');if(target)target.textContent=formatDuration(Math.floor((Date.now()-state.startedAt)/1000));}
 function setMessage(text,type=''){
@@ -312,10 +375,10 @@ function setMessage(text,type=''){
 function setAudio(blob,name){
   if(state.audioUrl)URL.revokeObjectURL(state.audioUrl);
   state.audioBlob=blob;state.audioName=name;state.audioUrl=URL.createObjectURL(blob);
-  state.transcript='';setMessage('파일이 준비되었습니다. 음성 텍스트 변환 버튼을 눌러주세요.','success');render();
+  state.transcript='';state.originalTranscript='';setMessage('파일이 준비되었습니다. 음성 변환 + AI 보정 버튼을 눌러주세요.','success');render();
 }
 async function startRecording(){
-  if(state.recording||state.busy)return;
+  if(state.recording||state.busy||state.saving)return;
   if(!navigator.mediaDevices?.getUserMedia||!window.MediaRecorder){setMessage('이 브라우저에서는 마이크 녹음을 지원하지 않습니다. Chrome / Edge에서 localhost로 접속하세요.','error');return;}
   try{
     const stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true}});
@@ -325,38 +388,68 @@ async function startRecording(){
     const rec=new MediaRecorder(stream,chosen?{mimeType:chosen}:undefined);
     state.recorder=rec;state.chunks=[];
     rec.ondataavailable=e=>{if(e.data.size>0)state.chunks.push(e.data);};
-    rec.onstop=()=>{
+    let recordingFailed=false;
+    rec.onstop=async ()=>{
+      state.recording=false;
       clearInterval(state.timer);state.timer=null;
       const mime=rec.mimeType||'audio/webm';
       const ext=mime.includes('mp4')?'m4a':mime.includes('ogg')?'ogg':'webm';
-      if(state.chunks.length){const blob=new Blob(state.chunks,{type:mime});setAudio(blob,`microphone.${ext}`);}else{setMessage('녹음된 소리가 없습니다. 다시 시도해 주세요.','error');render();}
-      if(state.stream){state.stream.getTracks().forEach(t=>t.stop());state.stream=null;}
+      const chunks=state.chunks.slice();
+      stream.getTracks().forEach(t=>t.stop());state.stream=null;
+      state.busy=false;
+      if(recordingFailed || !chunks.length){
+        setMessage(recordingFailed?'녹음 실패: 다시 녹음해 주세요.':'녹음된 소리가 없습니다. 다시 시도해 주세요.','error');render();return;
+      }
+      setAudio(new Blob(chunks,{type:mime}),`microphone.${ext}`);
+      await transcribeAudio();
     };
-    rec.onerror=()=>{setMessage('녹음 중 오류가 발생했습니다.','error');stopRecording();};
+    rec.onerror=()=>{recordingFailed=true;stopRecording();};
     rec.start(500);state.recording=true;state.startedAt=Date.now();
     state.timer=setInterval(()=>{updateTimer();if(Date.now()-state.startedAt>60000)stopRecording();},250);
-    setMessage('녹음 중입니다. 말을 마친 뒤 녹음 종료를 누르세요.');render();
+    setMessage('녹음 중입니다. 종료하면 음성 변환과 AI 보정이 자동으로 진행됩니다.');render();
   }catch(err){setMessage(err.name==='NotAllowedError'?'마이크 권한이 거부되었습니다. 브라우저 사이트 권한을 확인하세요.':'마이크를 시작할 수 없습니다. 연결된 마이크를 확인하세요.','error');}
 }
 function stopRecording(){
   if(!state.recording||!state.recorder)return;
-  state.recording=false;
+  state.recording=false;state.busy=true;
   if(state.recorder.state!=='inactive')state.recorder.stop();
   clearInterval(state.timer);state.timer=null;
   setMessage('녹음 종료 중...');render();
 }
+async function applyCorrection(){
+ const original=state.transcript;
+ if(original.length>4000)throw new Error('한 번에 4,000자까지 보정할 수 있습니다. 음성 인식 원문은 유지했습니다.');
+ if(!state.originalTranscript)state.originalTranscript=original;
+ setMessage('2/3 · 로컬 AI 문맥 보정 중…');render();
+ const result=await api('/api/correct',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({text:original})});
+ if(typeof result.corrected_text!=='string'||!result.corrected_text.trim())throw new Error('보정 결과가 비어 있습니다.');
+ state.transcript=result.corrected_text;
+ setMessage(result.notice || '음성 변환과 문맥 보정이 완료되었습니다.',result.changed?'success':'');
+}
 async function transcribeAudio(){
-  if(!state.audioBlob||state.recording||state.busy){toast('먼저 음성을 녹음하거나 파일을 선택해 주세요.');return;}
-  state.busy=true;setMessage('Whisper가 음성을 분석하고 있습니다. 첫 실행에는 모델 다운로드가 필요할 수 있어요.');render();
-  const body=new FormData();body.append('audio',state.audioBlob,state.audioName||'recording.webm');body.append('language',state.language);
-  try{
-    const response=await fetch('/api/transcribe',{method:'POST',body});
-    let data={};try{data=await response.json();}catch{}
-    if(!response.ok)throw new Error(data.detail||`요청 실패 (HTTP ${response.status})`);
-    state.transcript=String(data.text||'').trim();state.transcriptLanguage=data.language||state.language;
-    setMessage(state.transcript?'변환 완료! 아래 텍스트를 확인해 주세요.':'변환이 완료됐지만 음성이 인식되지 않았습니다.','success');
-  }catch(err){setMessage(`오류: ${err.message}`,'error');}
-  finally{state.busy=false;render();}
+ if(!state.audioBlob||state.recording||state.busy||state.saving)return;
+ state.busy=true;
+ let stage='음성 변환';
+ setMessage('1/3 · 음성을 텍스트로 변환 중…');render();
+ const body=new FormData();body.append('audio',state.audioBlob,state.audioName||'recording.webm');body.append('language',state.language);
+ try{
+  const response=await fetch('/api/transcribe',{method:'POST',body});
+  let data={};try{data=await response.json();}catch{}
+  if(!response.ok)throw new Error(data.detail||`HTTP ${response.status}`);
+  state.turnKey=null;state.originalTranscript='';state.transcript=String(data.text||'').trim();state.transcriptLanguage=data.language||state.language;
+  if(!state.transcript){setMessage('인식된 말이 없습니다. 다시 녹음해 주세요.','error');return;}
+  stage='AI 보정';
+  await applyCorrection();
+  stage='대응 안내'; await generateGuidance();
+ }catch(err){setMessage(`${stage} 실패: ${err.message}${stage==='AI 보정'?' · 인식 원문은 유지했습니다. 로컬 AI 문맥 보정 버튼으로 재시도하세요.':''}`,'error');}
+ finally{state.busy=false;render();}
+}
+async function correctTranscript(){
+ if(!state.transcript.trim()||state.busy||state.recording||state.saving)return;
+ state.busy=true;
+ try{await applyCorrection();await generateGuidance();}
+ catch(e){setMessage(`AI 보정 실패: ${e.message} · 기존 텍스트는 유지했습니다.`,'error');}
+ finally{state.busy=false;render();}
 }
 async function copyTranscript(){
   if(!state.transcript)return;
@@ -372,12 +465,15 @@ function downloadTranscript(){
 function clearVoice(){
   if(state.busy||state.recording)return;
   if(state.audioUrl)URL.revokeObjectURL(state.audioUrl);
-  state.audioBlob=null;state.audioName='';state.audioUrl='';state.transcript='';setMessage('마이크로 녹음하거나 파일을 선택해 주세요.');render();
+  state.audioBlob=null;state.audioName='';state.audioUrl='';state.transcript='';state.originalTranscript='';setMessage('마이크로 녹음하거나 파일을 선택해 주세요.');render();
 }
-function saveRecord(){
-  if(!state.transcript)return;
-  state.records.unshift({text:state.transcript,language:state.transcriptLanguage,time:new Date().toLocaleString('ko-KR')});
-  toast('현재 화면의 시연용 문진 기록에 추가했습니다.');
+async function saveRecord(){
+ if(state.turnText===state.transcript&&state.turnPatient===state.patientId&&state.records.some(r=>r.request_id===state.turnKey)){toast('이미 자동 저장된 문진입니다.');return;}
+ if(!state.transcript.trim()||!state.patientId||state.saving||state.busy)return;
+ const id=state.patientId;state.saving=true;render();
+ try{const record=await api(`/api/patients/${id}/records`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({text:state.originalTranscript ? '[확인한 문진]\n'+state.transcript+'\n\n[보정 전 원문]\n'+state.originalTranscript : state.transcript,language:state.transcriptLanguage})});state.records.unshift(record);state.transcript='';state.originalTranscript='';toast('선택한 환자의 문진을 저장했습니다.');}
+ catch(e){toast('저장 실패: '+e.message);}
+ finally{state.saving=false;render();}
 }
 async function refreshHealth(){
   const node=$('#server-health');if(!node)return;
@@ -389,6 +485,7 @@ async function refreshHealth(){
 // Global event delegation avoids duplicate listeners on page changes.
 document.addEventListener('click',async e=>{
   if(e.target.closest('[data-close-dialog]')){if(e.target.closest('.modal-box')&&!e.target.closest('.modal-close'))return;$('#modal-root').innerHTML='';return;}
+  const patient=e.target.closest('[data-patient]');if(patient){await selectPatient(patient.dataset.patient);return;}
   const p=e.target.closest('[data-page]');if(p){navigate(p.dataset.page);return;}
   const language=e.target.closest('[data-language]');if(language){state.language=language.dataset.language;render();toast('선택한 언어가 음성 문진에 적용됩니다.');return;}
   const tab=e.target.closest('[data-chart]');if(tab){state.chart=tab.dataset.chart;render();return;}
@@ -402,16 +499,21 @@ document.addEventListener('click',async e=>{
   if(e.target.closest('#select-file')){$('#audio-file')?.click();return;}
   if(e.target.closest('#transcribe-btn')){await transcribeAudio();return;}
   const action=e.target.closest('[data-action]')?.dataset.action;
+  if(action==='guidance'){await manualGuidance();return;}
+  if(action==='correct')await correctTranscript();
   if(action==='copy')await copyTranscript();
   if(action==='download')downloadTranscript();
-  if(action==='save-record')saveRecord();
+  if(action==='save-record')await saveRecord();
+  if(action==='reload-patients')await loadPatients();
   if(action==='clear')clearVoice();
   if(action==='clear-records'){state.records=[];render();toast('시연용 문진 기록을 초기화했습니다.');}
   if(action==='recheck')refreshHealth();
 });
 document.addEventListener('change', e=>{
+  if(e.target.id==='patient-picker'){selectPatient(e.target.value);return;}
   if(e.target.matches('#language-select,#settings-language')){state.language=e.target.value;toast('음성 언어 설정을 변경했습니다.');return;}
   if(e.target.matches('#audio-file')){
+    if(state.busy||state.recording||state.saving)return;
     const file=e.target.files?.[0];if(!file)return;
     if(file.size>30*1024*1024){setMessage('파일 크기는 30MB 이하여야 합니다.','error');return;}
     const ext='.'+(file.name.split('.').pop()||'').toLowerCase();
@@ -420,13 +522,8 @@ document.addEventListener('change', e=>{
   }
 });
 document.addEventListener('input',e=>{
-  if(e.target.id==='patient-search'){
-    const pos=e.target.selectionStart;state.patientQuery=e.target.value;
-    const all=$('#patients-list');
-    const people=[['45D','박민수','남 / 71세','주의 필요 · 가상 사례'],['12A','김하나','여 / 34세','정상 · 가상 승객'],['21F','이도현','남 / 42세','정상 · 가상 승객'],['33C','정서윤','여 / 28세','정상 · 가상 승객']];
-    const filtered=people.filter(p=>p.join(' ').toLowerCase().includes(state.patientQuery.toLowerCase()));
-    all.innerHTML=filtered.length?filtered.map(([seat,name,extra,status],idx)=>`<button class="list-entry" data-page="analysis" style="text-align:left;width:100%"><span class="avatar" style="height:46px;width:46px">${icon('user')}</span><div class="entry-main"><h3>${seat} &nbsp; ${name} <span style="font-weight:500;color:#8493ae;margin-left:7px">${extra}</span></h3><p>${idx===0?'증상 보고 · 시연용 상세':'가상 승객'}</p></div><span class="${seat==='45D'?'symptom-rank':'ok-pill'}">${status}</span>${icon('chevronRight','i16')}</button>`).join(''):'<div class="empty-state">검색 결과가 없습니다.</div>';
-  }
+ if(e.target.id==='patient-search'){state.patientQuery=e.target.value;$('#patients-list').innerHTML=patientRows();}
+ if(e.target.id==='transcript-output'){state.transcript=e.target.value;document.querySelectorAll('[data-action="guidance"],[data-action="copy"],[data-action="download"],[data-action="save-record"],[data-action="correct"]').forEach(b=>b.disabled=!state.transcript.trim()||state.saving||state.busy);}
 });
 window.addEventListener('hashchange',()=>{
   const page=location.hash.slice(1);
@@ -439,3 +536,37 @@ window.addEventListener('beforeunload',()=>{
 initChrome();
 state.page=['dashboard','patients','analysis','voice','guide','equipment','comms','records','settings'].includes(location.hash.slice(1))?location.hash.slice(1):'dashboard';
 render();
+
+loadPatients();
+
+function savedGuidance(r){
+ if(!r.guidance)return '<p>AI 분석 없음 · 문진 기록 보관됨</p>';
+ let g;try{g=JSON.parse(r.guidance);}catch{return '<p>분석 기록을 읽지 못했습니다.</p>';}
+ const groups=[['actions','권장 대응과 근거'],['questions','추가 확인 질문'],['uncertainties','확인 필요 정보']];
+ return `<section style="padding:16px;background:#f3f9ff;border-radius:12px"><h3>AI 문진 분석 · 대응 안내</h3><small>시연용 AI 초안 · 의료진 확인 필요</small><p>${esc(g.summary)}</p>${groups.map(([k,t])=>`<h4>${t}</h4><ul>${(g[k]||[]).map(x=>`<li>${esc(x)}</li>`).join('')||'<li>별도 항목 없음</li>'}</ul>`).join('')}</section>`;
+}
+function guidancePanel(){
+ const r=state.records.find(r=>r.guidance);
+ return r?`<details open style="margin:16px 0"><summary>최근 저장된 분석 · 추가 답변을 녹음하면 이어서 분석합니다</summary>${savedGuidance(r)}</details>`:'';
+}
+async function generateGuidance(){
+ const text=state.transcript, patient=state.patientId;
+ if(!patient)throw new Error('환자를 먼저 선택하세요.');
+ if(!state.turnKey||state.turnText!==text||state.turnPatient!==patient){
+  state.turnKey=crypto.randomUUID();state.turnText=text;state.turnPatient=patient;
+ }
+ setMessage('3/3 · 문진 자동 저장 및 이전 기록을 반영한 분석 중…');render();
+ try{
+  await api(`/api/patients/${patient}/guidance`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({text,original_text:state.originalTranscript,request_id:state.turnKey})});
+  setMessage('문진과 AI 분석을 자동 저장했습니다. 추가 질문에 이어서 답해 주세요.','success');
+ }finally{
+  const records=await api(`/api/patients/${patient}/records`);
+  if(state.patientId===patient)state.records=records;
+ }
+}
+async function manualGuidance(){
+ if(state.busy||state.recording||state.saving||!state.transcript.trim())return;
+ state.busy=true;
+ try{await generateGuidance();}catch(e){setMessage(e.message,'error');}
+ finally{state.busy=false;render();}
+}

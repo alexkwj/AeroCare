@@ -1,7 +1,7 @@
 """AeroCare prototype: local-first web UI and Whisper transcription API.
 
 Runs on 127.0.0.1 to avoid exposing demo patient data to the local network.
-No recordings or transcripts are retained by the server after requests finish.
+Recordings are temporary; explicitly saved interview text is retained in SQLite.
 """
 from __future__ import annotations
 
@@ -13,6 +13,10 @@ from pathlib import Path
 from threading import Lock, Timer
 import webbrowser
 
+from patients import router as patient_router, initialize
+from local_correction import router as correction_router
+from local_guidance import router as guidance_router
+
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
@@ -23,10 +27,14 @@ STATIC = ROOT / "static"
 MAX_AUDIO_SIZE = 30 * 1024 * 1024
 ALLOWED_SUFFIXES = {".webm", ".wav", ".mp3", ".mp4", ".m4a", ".ogg", ".flac", ".aac", ".mpeg", ".oga"}
 ALLOWED_LANGUAGES = {"ko", "en", "ja", "zh", "es", "fr", "auto"}
-MODEL_NAME = os.environ.get("AEROCARE_WHISPER_MODEL", "base")
+MODEL_NAME = os.environ.get("AEROCARE_WHISPER_MODEL", "small")
 _model_lock = Lock()
 
 app = FastAPI(title="AeroCare Web Prototype", docs_url=None, redoc_url=None)
+initialize()
+app.include_router(patient_router)
+app.include_router(correction_router)
+app.include_router(guidance_router)
 app.mount("/static", StaticFiles(directory=STATIC), name="static")
 
 
@@ -50,7 +58,14 @@ def get_model():
 def transcribe_saved_audio(path: str, language: str) -> str:
     with _model_lock:  # A single local inference job at a time.
         model = get_model()
-        options = {"fp16": False, "task": "transcribe", "verbose": False}
+        options = {"fp16": getattr(model.device, "type", "cpu") == "cuda", "task": "transcribe", "verbose": False,
+                   "temperature": 0, "beam_size": 5, "condition_on_previous_text": False}
+        if language == "ko":
+            options["initial_prompt"] = (
+                "기내 응급 환자 보고 및 의료 문진. 의식, 호흡, 흉통, 호흡곤란, 알레르기, "
+                "심박수, 맥박, 혈압, 산소포화도, 체온, 페니실린, 에피네프린, "
+                "니트로글리세린, 인슐린, 생리식염수. 단위: bpm, mmHg, %, ℃, mg, mL, cc."
+            )
         if language != "auto":
             options["language"] = language
         result = model.transcribe(path, **options)
